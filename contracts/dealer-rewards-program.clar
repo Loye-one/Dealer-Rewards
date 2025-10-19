@@ -4,7 +4,7 @@
 ;; The dealership (contract owner) can mint reward points to
 ;; customers, who can then redeem them for services.
 ;;
-;; Version: 1.0.0
+;; Version: 1.1.0
 ;; ---------------------------------------------------------
 
 ;; --- Trait Definitions ---
@@ -25,6 +25,8 @@
 (define-constant CONTRACT-OWNER tx-sender)
 (define-constant ERR-NOT-AUTHORIZED (err u101))
 (define-constant ERR-INSUFFICIENT-BALANCE (err u102))
+(define-constant ERR-INVALID-AMOUNT (err u103))
+(define-constant ERR-SAME-SENDER-RECIPIENT (err u104))
 
 ;; --- Data Storage ---
 ;; These variables define the metadata for our fungible token.
@@ -33,6 +35,8 @@
 (define-data-var token-uri (string-ascii 256) "https://dealership.com/rewards/metadata.json")
 ;; The number of decimal places for the token. u2 means 100 tokens = 1.00.
 (define-data-var token-decimals uint u2)
+;; Manual tracking of total supply since ft-get-total-supply is not available in Clarinet 0.31.1
+(define-data-var total-supply uint u0)
 
 ;; =========================================================
 ;; --- Administrative / Dealer Functions ---
@@ -46,7 +50,10 @@
 (define-public (award-points (amount uint) (recipient principal))
   (begin
     (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-NOT-AUTHORIZED)
-    (ft-mint? dealer-reward-token amount recipient)
+    (asserts! (> amount u0) ERR-INVALID-AMOUNT)
+    (try! (ft-mint? dealer-reward-token amount recipient))
+    (var-set total-supply (+ (var-get total-supply) amount))
+    (ok true)
   )
 )
 
@@ -55,7 +62,10 @@
 ;; @param new-symbol: The new symbol for the token.
 ;; @param new-uri: The new metadata URI.
 ;; @returns (response bool uint)
-(define-public (update-token-metadata (new-name (string-ascii 32)) (new-symbol (string-ascii 10)) (new-uri (string-ascii 256)))
+(define-public (update-token-metadata 
+  (new-name (string-ascii 32)) 
+  (new-symbol (string-ascii 10)) 
+  (new-uri (string-ascii 256)))
   (begin
     (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-NOT-AUTHORIZED)
     (var-set token-name new-name)
@@ -75,13 +85,12 @@
 ;; @param amount: The number of points to redeem.
 ;; @returns (response bool uint)
 (define-public (redeem-points (amount uint))
-  (begin
-    (let ((current-balance (ft-get-balance dealer-reward-token tx-sender)))
-      (asserts! (>= current-balance amount) ERR-INSUFFICIENT-BALANCE)
-      ;; Transfer the points from the customer to the dealership owner.
-      ;; This acts as the redemption mechanism.
-      (ft-transfer? dealer-reward-token amount tx-sender CONTRACT-OWNER)
-    )
+  (let ((current-balance (ft-get-balance dealer-reward-token tx-sender)))
+    (asserts! (> amount u0) ERR-INVALID-AMOUNT)
+    (asserts! (>= current-balance amount) ERR-INSUFFICIENT-BALANCE)
+    ;; Transfer the points from the customer to the dealership owner.
+    ;; This acts as the redemption mechanism.
+    (ft-transfer? dealer-reward-token amount tx-sender CONTRACT-OWNER)
   )
 )
 
@@ -91,6 +100,8 @@
 ;; @returns (response bool uint)
 (define-public (transfer-points (amount uint) (recipient principal))
   (begin
+    (asserts! (> amount u0) ERR-INVALID-AMOUNT)
+    (asserts! (not (is-eq tx-sender recipient)) ERR-SAME-SENDER-RECIPIENT)
     (ft-transfer? dealer-reward-token amount tx-sender recipient)
   )
 )
@@ -127,7 +138,7 @@
 ;; @desc Gets the total supply of the token.
 ;; @returns (response uint uint)
 (define-read-only (get-total-supply)
-  (ok (ft-get-total-supply dealer-reward-token))
+  (ok (var-get total-supply))
 )
 
 ;; @desc Gets the token's metadata URI.
@@ -144,6 +155,8 @@
 (define-public (transfer (amount uint) (sender principal) (recipient principal))
   (begin
     (asserts! (is-eq tx-sender sender) ERR-NOT-AUTHORIZED)
+    (asserts! (> amount u0) ERR-INVALID-AMOUNT)
+    (asserts! (not (is-eq sender recipient)) ERR-SAME-SENDER-RECIPIENT)
     (ft-transfer? dealer-reward-token amount sender recipient)
   )
 )
